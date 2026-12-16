@@ -52,7 +52,7 @@ func RunThumbnail(cmd *cobra.Command, args []string) {
 			log.Fatal("ERROR|RunThumbnail()|config.server.enabled is true but config.server.path is not set")
 		}
 		log.Printf("INFO|RunThumbnail()|Serving thumbnails from %s|", staticPath)
-		ginRouter.GET("/thumbnail/:id", api.ServeThumbnail)
+		api.AddThumbnailRoutes(ginRouter)
 	}
 
 	// Start the service

@@ -91,6 +91,16 @@ disk, and serve them over HTTP
 `curl -o /dev/null -F id=12345 -F file=@YOUR_DOCUMENT_OR_IMAGE http://localhost:8001/api/thumbnail` 
 `curl -o /tmp/foo.png http://localhost:8001/thumbnail/12345`
 
+To delete a saved thumbnail:
+
+`curl -X DELETE http://localhost:8001/thumbnail/12345`
+
+This answers `204` when the thumbnail was removed, and `404` when there is no thumbnail with that id.
+
+A thumbnail id may contain only letters, digits, `.`, `_` and `-`. It must not start with `.`, and it can be at most 255 characters long. Any other id gets `400` from every endpoint, so an id can never point outside `config.server.path`.
+
+`DELETE` is not in the CORS `Access-Control-Allow-Methods` list. Web pages in a browser cannot delete thumbnails; only direct callers, such as a backend service, can.
+
 
 
 ## TODO
