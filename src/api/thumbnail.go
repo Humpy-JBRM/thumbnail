@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -8,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"thumbnailer/src/data"
 	thumbnailer "thumbnailer/src/facade/thumbnail"
 
@@ -69,6 +71,12 @@ func ThumbnailUrl(c *gin.Context) {
 		if id == "" {
 			log.Printf("ERROR|ThumbnailFile()|No 'id' value provided and '%s' is true; thumbnail not saved to disk", data.CONF_SERVER_ENABLED)
 			c.Writer.Header().Add("X-Error", fmt.Sprintf("No 'id' value provided and '%s' is true; thumbnail not saved to disk", data.CONF_SERVER_ENABLED))
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		if !validThumbnailId(id) {
+			log.Printf("ERROR|HandleThumbnail()|%s: %q", errInvalidThumbnailId, id)
+			c.Writer.Header().Add("X-Error", errInvalidThumbnailId.Error())
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
@@ -154,6 +162,12 @@ func ThumbnailFile(c *gin.Context) {
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
+		if !validThumbnailId(id) {
+			log.Printf("ERROR|HandleThumbnail()|%s: %q", errInvalidThumbnailId, id)
+			c.Writer.Header().Add("X-Error", errInvalidThumbnailId.Error())
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
 		err := saveThumbnail(id, thumbnail)
 		if err != nil {
 			log.Printf("ERROR|ThumbnailFile()|%s", err.Error())
@@ -174,24 +188,83 @@ func ThumbnailFile(c *gin.Context) {
 	c.Writer.Write(thumbnail.GetContent())
 }
 
+// thumbnailIdPattern is what a thumbnail id may look like: letters, digits, '.', '_'
+// and '-', not starting with '.', at most 255 characters. So an id is always a
+// plain file name inside config.server.path: it can never be "..", hidden, or
+// contain a path separator.
+var thumbnailIdPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$`)
+
+var errInvalidThumbnailId = errors.New("invalid thumbnail id (allowed: letters, digits, '.', '_', '-'; must not start with '.'; at most 255 characters)")
+
+func validThumbnailId(id string) bool {
+	return thumbnailIdPattern.MatchString(id)
+}
+
+// AddThumbnailRoutes adds the routes of the thumbnail file server
+// (used when config.server.enabled is true).
+func AddThumbnailRoutes(router gin.IRoutes) {
+	router.GET("/thumbnail/:id", ServeThumbnail)
+	router.DELETE("/thumbnail/:id", DeleteThumbnail)
+}
+
+// abortForPathError answers 400 for an invalid id, otherwise 500.
+func abortForPathError(c *gin.Context, caller string, err error) {
+	log.Printf("ERROR|%s()|%s", caller, err.Error())
+	c.Writer.Header().Add("X-Error", err.Error())
+	if errors.Is(err, errInvalidThumbnailId) {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	c.AbortWithStatus(http.StatusInternalServerError)
+}
+
 // GET /thumbnail/:id
 func ServeThumbnail(c *gin.Context) {
-	id := c.Param("id")
-	thumbnailFile, err := getStaticPath(id)
+	thumbnailFile, err := getStaticPath(c.Param("id"))
 	if err != nil {
-		log.Printf("ERROR|ServeThumbnail()|%s", err.Error())
-		c.Writer.Header().Add("X-Error", err.Error())
-		c.AbortWithStatus(http.StatusInternalServerError)
+		abortForPathError(c, "ServeThumbnail", err)
 		return
 	}
 
 	c.File(thumbnailFile)
 }
 
+// DELETE /thumbnail/:id
+//
+// Removes a saved thumbnail: 204 if it was removed, 404 if there is none,
+// 400 if the id is invalid.
+func DeleteThumbnail(c *gin.Context) {
+	thumbnailFile, err := getStaticPath(c.Param("id"))
+	if err != nil {
+		abortForPathError(c, "DeleteThumbnail", err)
+		return
+	}
+	info, err := os.Lstat(thumbnailFile)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !info.Mode().IsRegular()) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	if err == nil {
+		err = os.Remove(thumbnailFile)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		abortForPathError(c, "DeleteThumbnail", err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 func getStaticPath(id string) (string, error) {
 	staticRoot := viper.GetString(data.CONF_SERVER_PATH)
 	if staticRoot == "" {
 		return "", fmt.Errorf("ERROR|getStaticPath()|config.server.enabled is true but config.server.path is not set")
+	}
+	if !validThumbnailId(id) {
+		return "", fmt.Errorf("ERROR|getStaticPath()|%w", errInvalidThumbnailId)
 	}
 	thumbnailFile := filepath.Join(staticRoot, id)
 	return thumbnailFile, nil
